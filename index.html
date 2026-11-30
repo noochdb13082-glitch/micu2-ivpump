@@ -1,0 +1,777 @@
+
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1">
+
+  <meta name="referrer" content="no-referrer">
+
+  <title>MICU2 IV Pump QR Scanner</title>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #eef5fa;
+      font-family: Arial, sans-serif;
+      color: #12354d;
+    }
+
+    .card {
+      max-width: 550px;
+      margin: auto;
+      padding: 20px;
+      background: white;
+      border-radius: 18px;
+      box-shadow: 0 4px 20px #00000012;
+    }
+
+    h1 {
+      font-size: 25px;
+      text-align: center;
+      margin-bottom: 5px;
+    }
+
+    .subtitle {
+      text-align: center;
+      color: #64748b;
+      margin-bottom: 18px;
+    }
+
+    .test {
+      background: #fff7ed;
+      color: #b45309;
+      padding: 12px;
+      border-radius: 10px;
+      text-align: center;
+      font-weight: bold;
+      margin-bottom: 16px;
+    }
+
+    button {
+      width: 100%;
+      padding: 15px;
+      margin: 6px 0;
+      border: 0;
+      border-radius: 12px;
+      background: #12699f;
+      color: white;
+      font-size: 17px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.5;
+    }
+
+    .stop {
+      background: #dc2626;
+    }
+
+    .send {
+      background: #16a34a;
+    }
+
+    .back {
+      background: #64748b;
+    }
+
+    #reader {
+      width: 100%;
+      overflow: hidden;
+      border-radius: 12px;
+      margin-top: 12px;
+    }
+
+    #status {
+      padding: 14px;
+      background: #eff6ff;
+      border-radius: 10px;
+      margin: 12px 0;
+      overflow-wrap: anywhere;
+    }
+
+    #result {
+      background: #dcfce7;
+      color: #15803d;
+      padding: 16px;
+      border-radius: 12px;
+      text-align: center;
+      font-size: 18px;
+      font-weight: bold;
+      overflow-wrap: anywhere;
+      margin: 12px 0;
+    }
+
+    input {
+      width: 100%;
+      padding: 14px;
+      border: 1px solid #b8cddd;
+      border-radius: 10px;
+      font-size: 16px;
+      margin-top: 8px;
+      text-transform: uppercase;
+    }
+
+    hr {
+      border: 0;
+      border-top: 1px solid #dbe5ed;
+      margin: 20px 0;
+    }
+
+    footer {
+      text-align: center;
+      color: #64748b;
+      font-size: 13px;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+
+<body>
+
+<div class="card">
+
+  <h1>📷 MICU2 IV Pump</h1>
+
+  <div class="subtitle">
+    ระบบสแกน QR Code ประจำเครื่อง
+  </div>
+
+  <div class="test">
+    IV PUMP CHECK SYSTEM — TEST MODE
+  </div>
+
+  <button id="start" onclick="startCamera()">
+    📷 เปิดกล้องสแกน QR Code
+  </button>
+
+  <button id="stop"
+          class="stop"
+          onclick="stopCamera()"
+          disabled>
+    ■ ปิดกล้อง
+  </button>
+
+  <div id="reader"></div>
+
+  <div id="status" role="status">
+    พร้อมสแกน QR Code
+  </div>
+
+  <div id="result" hidden></div>
+
+  <hr>
+
+  <label for="manual">
+    กรณีสแกนไม่ได้ ให้พิมพ์รหัส
+  </label>
+
+  <input id="manual"
+         placeholder="กรอกรหัส QR Code"
+         autocomplete="off"
+         autocapitalize="characters"
+         spellcheck="false">
+
+  <button id="manualButton"
+          class="send"
+          onclick="addManual()">
+    ✓ ค้นหาเครื่อง IV Pump
+  </button>
+
+  <button id="retry"
+          onclick="sendToIVPump()"
+          hidden>
+    ↻ ส่งรหัสอีกครั้ง
+  </button>
+
+  <button id="back"
+          class="back"
+          onclick="backToDashboard()">
+    ⬅ กลับหน้า Dashboard
+  </button>
+
+  <footer>
+    MICU2 IV Pump Check System
+    <br>
+    QR Scanner V1.0
+  </footer>
+
+</div>
+
+<script>
+
+  const $ = id => document.getElementById(id);
+
+  const params = new URLSearchParams(
+    window.location.hash.slice(1)
+  );
+
+  const parentOrigin = params.get('origin');
+  const session = params.get('session');
+
+  let scanner = null;
+  let running = false;
+  let cameraBusy = false;
+  let processing = false;
+
+  let selectedCode = '';
+  let selectedMethod = '';
+
+  let waitingAck = false;
+  let ackReceived = false;
+  let ackTimer = null;
+
+
+  // ==============================
+  // แสดงข้อความ
+  // ==============================
+
+  function message(text, error = false) {
+
+    $('status').textContent = text;
+
+    $('status').style.color =
+      error ? '#dc2626' : '#15803d';
+  }
+
+
+  function updateButtons() {
+
+    $('start').disabled =
+      running ||
+      cameraBusy ||
+      processing ||
+      waitingAck;
+
+    $('stop').disabled =
+      !running || cameraBusy;
+
+    $('manualButton').disabled =
+      cameraBusy ||
+      processing ||
+      waitingAck;
+
+    $('manual').disabled =
+      processing || waitingAck;
+
+    $('retry').disabled =
+      processing || waitingAck || cameraBusy;
+
+    $('back').disabled =
+      cameraBusy || processing || waitingAck;
+  }
+
+
+  // ==============================
+  // เปิดกล้อง
+  // ==============================
+
+  async function startCamera() {
+
+    if (running ||
+        scanner ||
+        cameraBusy ||
+        processing ||
+        waitingAck) return;
+
+    if (typeof Html5Qrcode === 'undefined') {
+
+      message(
+        'โหลดระบบสแกนไม่สำเร็จ กรุณาพิมพ์รหัส',
+        true
+      );
+
+      return;
+    }
+
+    cameraBusy = true;
+
+    $('result').hidden = true;
+    $('retry').hidden = true;
+
+    selectedCode = '';
+    selectedMethod = '';
+    ackReceived = false;
+
+    updateButtons();
+
+    message('กำลังเปิดกล้อง...');
+
+    try {
+
+      scanner = new Html5Qrcode('reader', {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.QR_CODE
+        ]
+      });
+
+      await scanner.start(
+        { facingMode: 'environment' },
+        {
+          fps: 10,
+
+          qrbox: function(width, height) {
+
+            const size = Math.floor(
+              Math.min(width, height) * 0.7
+            );
+
+            return {
+              width: size,
+              height: size
+            };
+          }
+        },
+        onScan,
+        () => {}
+      );
+
+      running = true;
+
+      message(
+        'นำกล้องส่อง QR Code บน IV Pump'
+      );
+
+    } catch (error) {
+
+      if (scanner) {
+
+        try {
+
+          if (scanner.isScanning) {
+            await scanner.stop();
+          }
+
+          scanner.clear();
+
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      scanner = null;
+      running = false;
+
+      message(
+        'เปิดกล้องไม่ได้: ' + String(error),
+        true
+      );
+
+    } finally {
+
+      cameraBusy = false;
+
+      updateButtons();
+    }
+  }
+
+
+  // ==============================
+  // ปิดกล้อง
+  // ==============================
+
+  async function stopCamera() {
+
+    if (cameraBusy) return false;
+
+    if (!scanner) return true;
+
+    cameraBusy = true;
+
+    updateButtons();
+
+    try {
+
+      if (scanner.isScanning) {
+        await scanner.stop();
+      }
+
+      running = false;
+
+      scanner.clear();
+
+      scanner = null;
+
+      message('ปิดกล้องแล้ว');
+
+      return true;
+
+    } catch (error) {
+
+      message(
+        'ปิดกล้องไม่สำเร็จ: ' + String(error),
+        true
+      );
+
+      return false;
+
+    } finally {
+
+      cameraBusy = false;
+
+      updateButtons();
+    }
+  }
+
+
+  // ==============================
+  // เมื่อสแกนสำเร็จ
+  // ==============================
+
+  function onScan(code) {
+
+    if (processing ||
+        cameraBusy ||
+        waitingAck) return;
+
+    processCode(code, 'QR Code');
+  }
+
+
+  // ==============================
+  // พิมพ์รหัสด้วยตนเอง
+  // ==============================
+
+  function addManual() {
+
+    processCode(
+      $('manual').value,
+      'กรอกรหัส'
+    );
+  }
+
+
+  // ==============================
+  // ประมวลผลรหัสรายเครื่อง
+  // ==============================
+
+  async function processCode(value, method) {
+
+    if (processing ||
+        cameraBusy ||
+        waitingAck) return;
+
+    const code = String(value || '')
+      .trim()
+      .toUpperCase();
+
+    if (!code) {
+
+      message('กรุณากรอกรหัส QR Code', true);
+
+      return;
+    }
+
+    if (!/^[A-Z0-9-]{1,100}$/.test(code)) {
+
+      message(
+        'รูปแบบรหัสไม่ถูกต้อง กรุณาตรวจสอบ',
+        true
+      );
+
+      return;
+    }
+
+    processing = true;
+
+    updateButtons();
+
+    try {
+
+      const stopped = await stopCamera();
+
+      if (!stopped) return;
+
+      selectedCode = code;
+      selectedMethod = method;
+
+      ackReceived = false;
+
+      $('result').hidden = false;
+
+      $('result').textContent =
+        '✓ อ่านรหัสได้: ' + code;
+
+      $('manual').value = '';
+
+      message('อ่านรหัสสำเร็จ');
+
+      if (navigator.vibrate) {
+
+        try {
+          navigator.vibrate(150);
+        } catch (e) {}
+      }
+
+    } finally {
+
+      processing = false;
+
+      updateButtons();
+    }
+
+    if (selectedCode === code) {
+
+      sendToIVPump();
+    }
+  }
+
+
+  // ==============================
+  // ตรวจสอบต้นทาง Dashboard
+  // ==============================
+
+  function getTargetOrigin() {
+
+    if (!parentOrigin || !session) {
+      return null;
+    }
+
+    try {
+
+      const target = new URL(parentOrigin);
+
+      if (target.protocol !== 'https:') {
+        return null;
+      }
+
+      if (
+        !target.hostname.endsWith(
+          '.googleusercontent.com'
+        )
+      ) {
+        return null;
+      }
+
+      if (target.origin !== parentOrigin) {
+        return null;
+      }
+
+      return target.origin;
+
+    } catch (error) {
+
+      return null;
+    }
+  }
+
+
+  // ==============================
+  // ส่งรหัสกลับ IV Pump Dashboard
+  // ==============================
+
+  function sendToIVPump() {
+
+    if (waitingAck ||
+        processing ||
+        cameraBusy ||
+        running ||
+        !selectedCode) return;
+
+    const targetOrigin = getTargetOrigin();
+
+    if (!targetOrigin ||
+        !window.opener ||
+        window.opener.closed) {
+
+      message(
+        'อ่านรหัสสำเร็จ — โหมดทดสอบหน้าสแกน ' +
+        'ยังไม่ได้เชื่อมต่อ Dashboard'
+      );
+
+      return;
+    }
+
+    waitingAck = true;
+    ackReceived = false;
+
+    $('retry').hidden = true;
+
+    updateButtons();
+
+    message(
+      'กำลังส่งรหัสกลับ IV Pump Dashboard...'
+    );
+
+    clearTimeout(ackTimer);
+
+    ackTimer = setTimeout(() => {
+
+      waitingAck = false;
+
+      $('retry').hidden = false;
+
+      updateButtons();
+
+      message(
+        'ยังไม่ได้รับการยืนยันจาก Dashboard ' +
+        'กรุณาตรวจสอบแท็บเดิม',
+        true
+      );
+
+    }, 30000);
+
+    try {
+
+      window.opener.postMessage({
+        type: 'MICU2_IVPUMP_SCAN',
+        session: session,
+        code: selectedCode,
+        method: selectedMethod
+      }, targetOrigin);
+
+    } catch (error) {
+
+      clearTimeout(ackTimer);
+
+      waitingAck = false;
+
+      $('retry').hidden = false;
+
+      updateButtons();
+
+      message(
+        'ส่งรหัสไม่สำเร็จ: ' + String(error),
+        true
+      );
+    }
+  }
+
+
+  // ==============================
+  // รับการยืนยันจาก Dashboard
+  // ==============================
+
+  window.addEventListener('message', event => {
+
+    const targetOrigin = getTargetOrigin();
+
+    if (!targetOrigin ||
+        event.origin !== targetOrigin ||
+        event.source !== window.opener) return;
+
+    const data = event.data;
+
+    if (!data ||
+        data.type !== 'MICU2_IVPUMP_ACK' ||
+        data.session !== session ||
+        data.code !== selectedCode ||
+        !waitingAck) return;
+
+    clearTimeout(ackTimer);
+
+    waitingAck = false;
+
+    ackReceived = data.success === true;
+
+    updateButtons();
+
+    if (ackReceived) {
+
+      $('retry').hidden = true;
+
+      message(
+        'Dashboard ยืนยันรับรหัสแล้ว'
+      );
+
+      try {
+
+        window.opener.focus();
+        window.close();
+
+      } catch (error) {}
+
+      message(
+        'รับรหัสแล้ว กรุณากลับแท็บ Dashboard'
+      );
+
+    } else {
+
+      $('retry').hidden = false;
+
+      message(
+        String(
+          data.message ||
+          'ไม่พบเครื่องที่ตรงกับรหัสนี้'
+        ),
+        true
+      );
+    }
+  });
+
+
+  // ==============================
+  // กลับหน้า Dashboard
+  // ==============================
+
+  async function backToDashboard() {
+
+    if (waitingAck ||
+        processing ||
+        cameraBusy) return;
+
+    const stopped = await stopCamera();
+
+    if (!stopped) return;
+
+    if (window.opener &&
+        !window.opener.closed) {
+
+      if (selectedCode && !ackReceived) {
+
+        const confirmed = confirm(
+          'ยังไม่ได้รับการยืนยันรหัส ' +
+          'ต้องการกลับ Dashboard หรือไม่?'
+        );
+
+        if (!confirmed) return;
+      }
+
+      try {
+
+        window.opener.focus();
+        window.close();
+
+      } catch (error) {}
+    }
+
+    message(
+      'กรุณาสลับแท็บกลับไปยัง Dashboard เดิม'
+    );
+  }
+
+
+  // ==============================
+  // รองรับปุ่ม Enter
+  // ==============================
+
+  $('manual').addEventListener(
+    'keydown',
+    event => {
+
+      if (event.key === 'Enter') {
+
+        event.preventDefault();
+
+        addManual();
+      }
+    }
+  );
+
+  updateButtons();
+
+</script>
+
+</body>
+</html>
